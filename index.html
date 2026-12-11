@@ -520,7 +520,7 @@
   // ===========================
   const STORAGE_KEY = 'snow_village_v1';
   // 과제 배포 시 모든 접속자가 자동으로 같은 서버에 들어오게 하려면 아래 따옴표 안에 Firebase RTDB URL을 입력하세요.
-  const DEFAULT_FIREBASE_URL = '';
+  const DEFAULT_FIREBASE_URL = 'https://christmas-ba73f-default-rtdb.firebaseio.com';
   const ORNAMENTS = [
     { id: 'bauble', icon: '🔮', name: '유리 구슬', color: 0xef4444, locked: false },
     { id: 'star', icon: '⭐', name: '별', color: 0xfbbf24, locked: false },
@@ -2671,14 +2671,17 @@
     }
   }
 
-  function mergeRemoteWish(wish) {
+  function mergeRemoteWish(wish, silent = false) {
     if (!wish || !wish.id || !wish.pos) return;
     if (state.wishes.some(w => w.id === wish.id)) return;
     state.wishes.unshift(wish);
+    saveState();
     rebuildOrnamentsOnTree();
     updateWishCountUI();
-    spawnSparkleBurst(wish.pos);
-    showToast(`✨ ${wish.author}님이 트리에 새 소원을 걸었어요!`);
+    if (!silent) {
+      spawnSparkleBurst(wish.pos);
+      showToast(`✨ ${wish.author}님이 트리에 새 소원을 걸었어요!`);
+    }
   }
 
   function buildMySyncPayload() {
@@ -2715,7 +2718,13 @@
           const msg = ev.data;
           if (!msg) return;
           if (msg.kind === 'pos') upsertRemotePlayer(msg.id, msg.payload);
-          if (msg.kind === 'wish') mergeRemoteWish(msg.wish);
+          if (msg.kind === 'wish') mergeRemoteWish(msg.wish, false);
+          if (msg.kind === 'hello' && mpChannel) {
+            try { mpChannel.postMessage({ kind: 'sync_wishes', wishes: state.wishes }); } catch (e) {}
+          }
+          if (msg.kind === 'sync_wishes' && Array.isArray(msg.wishes)) {
+            msg.wishes.forEach(w => mergeRemoteWish(w, true));
+          }
           if (msg.kind === 'leave' && remotePlayers.has(msg.id)) {
             const rp = remotePlayers.get(msg.id);
             scene.remove(rp.mesh);
@@ -2723,8 +2732,21 @@
             updateMultiplayerUI(!!normalizeDbUrl(state.firebaseUrl));
           }
         };
+        try { mpChannel.postMessage({ kind: 'hello' }); } catch (e) {}
       }
     } catch (e) {}
+
+    const initDbUrl = normalizeDbUrl(state.firebaseUrl);
+    if (initDbUrl) {
+      fetch(`${initDbUrl}/village/wishes.json`)
+        .then(r => r.ok ? r.json() : null)
+        .then(wishesData => {
+          if (wishesData && typeof wishesData === 'object') {
+            Object.values(wishesData).forEach(w => mergeRemoteWish(w, true));
+          }
+        })
+        .catch(() => {});
+    }
 
     if (mpSyncTimer) clearInterval(mpSyncTimer);
     mpSyncTimer = setInterval(async () => {
